@@ -1,30 +1,30 @@
 # QuickOps
 
-QuickOps is a small request queue and assignment app built with Next.js, TypeScript, and SQLite (`node:sqlite`). It lets a coordinator view incoming requests, add new ones, and assign them to agents based on simple fixed rules.
+QuickOps is a small request queue and assignment app. It is built with Next.js, TypeScript and SQLite (node:sqlite). A coordinator can see the incoming requests, add a new request, and assign requests to agents using some simple fixed rules.
 
 ## How to run the app
 
-You need Node.js 24 or newer (this project uses the built-in `node:sqlite` module and built-in test runner, so there is no extra database setup).
+You need Node.js 24 or newer. This project uses the built-in node:sqlite and the built-in test runner, so there is no extra database setup.
 
 ```bash
 npm install
 npm run dev
 ```
 
-After starting, open http://localhost:3000 in your browser.
+Then open http://localhost:3000 in your browser.
 
-On the first run, the app creates `data/quickops.db` on its own and loads the agents and requests from `seed.json`. If you stop and restart the server, your new requests and assignments will still be there.
+On the first run the app creates `data/quickops.db` by itself and loads the agents and requests from `seed.json`. If you stop and start the server again, the new requests and assignments will still be there.
 
-If you want to start fresh with the original seed data, stop the server, delete the `data/` folder, and run `npm run dev` again.
+If you want the original seed data back, stop the server, delete the `data/` folder and run `npm run dev` again.
 
-## Production build
+Production build:
 
 ```bash
 npm run build
 npm start
 ```
 
-Note: please do not run `npm run build` while `npm run dev` is already running in another terminal, because both use the `.next/` folder and it can cause chunk errors.
+Please do not run `npm run build` while `npm run dev` is running in another terminal. Both use the `.next/` folder and it can cause chunk errors.
 
 ## How to run tests
 
@@ -32,94 +32,87 @@ Note: please do not run `npm run build` while `npm run dev` is already running i
 npm test
 ```
 
-The tests check these cases:
-- `no_matching_skill` when no agent has the needed skill
-- `no_capacity` when agents with the skill do not have enough remaining capacity
-- tie-breaking by lowest agent ID
-- sorting by priority, then `createdAt`, then request ID
-- full run on the given `seed.json` and running it a second time with no changes
-- request validation for valid and invalid inputs
-- SQLite saving data properly after closing and reopening the database
+The tests check no_matching_skill, no_capacity, tie-breaking by lowest agent ID, and the sorting order (priority, then createdAt, then request ID). There is also one test that runs the full seed.json and runs it again to see that nothing changes. Request validation is tested with valid and invalid inputs. One more test saves data, closes the SQLite database, opens it again and checks the data is still there.
 
 ## API routes
 
-- `GET /api/agents`
-  Returns all agents with `usedCapacity`, `remainingCapacity`, and `assignedCount`.
+- `GET /api/agents` returns all agents with usedCapacity, remainingCapacity and assignedCount.
+- `GET /api/requests` returns all requests sorted by priority, createdAt and ID. You can filter with `?priority=1|2|3|all` and `?assignment=all|assigned|unassigned|no_matching_skill|no_capacity`.
+- `POST /api/requests` adds a new request. The server creates id and createdAt. It returns 201 if saved, or 400 if the JSON or any field is invalid.
+- `POST /api/assign` runs assignment on unassigned requests only. It returns assignedCount, assigned, unassignedIds and unassigned.
 
-- `GET /api/requests`
-  Returns all requests sorted by priority, `createdAt`, and ID. You can also filter using query params:
-  - `?priority=1|2|3|all`
-  - `?assignment=all|assigned|unassigned|no_matching_skill|no_capacity`
+Example body for POST /api/requests:
 
-- `POST /api/requests`
-  Adds a new request. The server creates `id` and `createdAt` automatically. Returns `201` if saved, or `400` if the JSON or any field is invalid.
-  Example body:
-  ```json
-  {
-    "title": "Fix login timeout",
-    "priority": 1,
-    "skill": "api",
-    "effortPoints": 2
-  }
-  ```
-  Rules: `title` must be 3 to 120 characters, `priority` must be 1, 2, or 3, `skill` must be `api`, `ui`, `data`, or `security`, and `effortPoints` must be a whole number from 1 to 5.
+```json
+{
+  "title": "Fix login timeout",
+  "priority": 1,
+  "skill": "api",
+  "effortPoints": 2
+}
+```
 
-- `POST /api/assign`
-  Runs the assignment logic on unassigned requests only. Returns `assignedCount`, `assigned`, `unassignedIds`, and `unassigned`.
+Title must be 3 to 120 characters. Priority must be 1, 2 or 3. Skill must be api, ui, data or security. effortPoints must be a whole number from 1 to 5.
 
-## Design Notes
+## Design notes
 
 ### Data model
-There are two tables inside `data/quickops.db`:
-- `agents`: `id`, `name`, `skills` (saved as JSON array text), `capacity`
-- `requests`: `id`, `title`, `priority`, `created_at`, `skill`, `effort_points`, `assigned_agent_id`, `unassigned_reason`
 
-In `seed.json`, agents use the key `capacityPoints`. While seeding, the app saves that into the `capacity` column.
+There are two tables in `data/quickops.db`:
 
-I do not store remaining capacity in the agents table. Instead, it is calculated from the assigned requests whenever we read agents. That way the numbers always match the actual assignments.
+- agents: id, name, skills (saved as JSON array text), capacity
+- requests: id, title, priority, created_at, skill, effort_points, assigned_agent_id, unassigned_reason
+
+In seed.json the agents use `capacityPoints`. While seeding, I save it into the `capacity` column.
+
+I did not store remaining capacity in the agents table. It is calculated from the assigned requests whenever agents are read, so the numbers always match the real assignments.
 
 ### Assignment logic
-1. Start with each agent's total capacity and subtract the effort of requests already assigned to them.
-2. Take only the unassigned requests (`assignedAgentId === null`).
-3. Sort them by `priority` ascending, then `createdAt` ascending, then request `id` ascending.
-4. Go through each request one by one:
-   - If no agent has that skill, mark it `no_matching_skill`.
-   - Else check which skilled agents have remaining capacity equal to or more than `effortPoints`.
-   - If none can fit it, mark it `no_capacity`.
-   - Else pick the agent who will have the most capacity left after taking the request. If two agents tie, pick the one with the lower ID.
-5. Save all updates inside a SQLite transaction with `WHERE assigned_agent_id IS NULL`. Because of this, already assigned requests are never changed when you run assignment again.
+
+First I take each agent's total capacity and subtract the effort of the requests already assigned to them. Then I take only the unassigned requests and sort them by priority, then createdAt, then request ID.
+
+Then I go through them one by one. If no agent has the skill, the request is marked no_matching_skill. If some agents have the skill but none has enough remaining capacity, it is marked no_capacity. Otherwise I pick the agent who will have the most capacity left after taking the request, and if two agents are tied, the lower ID is picked.
+
+All updates are saved in one SQLite transaction with `WHERE assigned_agent_id IS NULL`. Because of this, requests that are already assigned are not changed when assign is run again.
 
 ### Assumptions
-- Before the first assignment run, requests have `unassignedReason: null`, which shows as "Unassigned (not run yet)" on the screen.
-- New request IDs are generated as `R110`, `R111`, and so on by looking at the highest existing `R<number>` ID.
-- The seed file has requests that cannot be assigned (`R105` with `no_matching_skill`, `R106` with `no_capacity`, and `R108` with `no_capacity`). They stay visible with their reason.
-- Filtering on the UI happens on the loaded list so it feels fast. The API also supports filter query params if someone calls it directly.
-- I kept the CSS plain and simple. Below `760px` screen width, the table switches to stacked cards so it is easy to read on a phone.
-- I did not add a file upload button for `seed.json` since the brief only asked to load it automatically on first run.
 
-### One improvement I would make with more time
-I would add proper API route integration tests using a temporary database and also make request ID generation safer (for example using UUID or a counter table) in case two people add requests at the exact same moment.
+Before the first assignment run, requests have `unassignedReason: null` and the screen shows "Unassigned (not run yet)".
+
+New request IDs are R110, R111 and so on, taken from the highest existing R number.
+
+In the seed file R105 is no_matching_skill, and R106 and R108 are no_capacity. They stay visible with their reason.
+
+Filtering on the UI is done on the loaded list so it feels fast. The API also supports the filter params if someone calls it directly.
+
+CSS is plain and simple. Below 760px the table changes to cards so it is easy to read on a phone.
+
+I did not add a file upload button for seed.json, because the brief only asked to load it automatically on first run.
+
+### What I would improve with more time
+
+I would add API route integration tests with a temporary database. I would also make the request ID generation safer (UUID or a counter table), in case two people add a request at the same time.
 
 ## Screenshots
 
-### 1. Queue after running assignment
-Shows updated agent capacity, assigned requests, and unassigned reasons (`no_matching_skill` and `no_capacity`).
+1. Queue after running assignment
 
 ![Queue after running assignment](screenshots/01-queue-assigned.png)
 
-### 2. Adding a new request
-Shows the success message after creating `R110`.
+2. Adding a new request (success message after creating R110)
 
 ![Adding a new request](screenshots/02-add-request.png)
 
-### 3. Filter: P2 (Medium) and Assigned
+3. Filter: P2 (Medium) and Assigned
+
 ![Filtered assigned requests](screenshots/03-filter-assigned.jpg)
 
-### 4. Filter: P2 (Medium) and no_capacity
-Shows `R106`, `R108`, and the newly added `R110` left unassigned due to `no_capacity`.
+4. Filter: P2 (Medium) and no_capacity (R106, R108 and the new R110)
 
 ![Filtered no_capacity requests](screenshots/04-filter-no-capacity.jpg)
 
 ## Time spent and pending items
-- Time spent: around 4.5 hours.
-- Not included: authentication, manual assignment, and live deployment (not required).
+
+Time spent: around 4.5 hours.
+
+Not included: authentication, manual assignment and live deployment (not required).
